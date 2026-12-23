@@ -87,26 +87,27 @@ if (-not (Test-Path $prismaBin)) {
     Pop-Location
 }
 
-$tables = docker exec vdesk-postgres psql -U vdesk -d vdesk -t -A -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public';" 2>$null
-if ($tables -and ([int]$tables.Trim()) -gt 5) {
+$tables = "0"
+try {
+    $out = docker exec vdesk-postgres psql -U vdesk -d vdesk -t -A -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public';" 2>$null
+    if ($out) { $tables = $out.Trim() }
+} catch { $tables = "0" }
+
+if ([int]$tables -gt 5) {
     Write-Host "  Banco ja inicializado" -ForegroundColor Green
 } else {
-    Push-Location $PSScriptRoot
-    & $prismaBin migrate dev --name init --schema packages/prisma/schema.prisma
-    Pop-Location
+    Write-Host "  Aplicando schema..."
+    & $prismaBin migrate dev --name init --schema "$PSScriptRoot\packages\prisma\schema.prisma"
     Write-Host "  Migrations aplicadas" -ForegroundColor Green
 }
 
-# 6. Seed
+# 6. Seed (idempotente - todos os registros usam upsert, pode rodar sempre)
 Write-Host "`n[6/7] Seed..." -ForegroundColor Yellow
-$u = docker exec vdesk-postgres psql -U vdesk -d vdesk -t -A -c "SELECT COUNT(*) FROM \"User\";" 2>$null
-if ($u -and ([int]$u.Trim()) -gt 0) {
-    Write-Host "  Dados ja existem" -ForegroundColor Green
-} else {
-    Push-Location $PSScriptRoot
-    node packages\prisma\seed.js
-    Pop-Location
+try {
+    node "$PSScriptRoot\packages\prisma\seed.js"
     Write-Host "  Seed concluido" -ForegroundColor Green
+} catch {
+    Write-Host "  Seed FALHOU: $_" -ForegroundColor Red
 }
 
 # 7. Iniciar
