@@ -13,7 +13,16 @@ import {
   sendMessage,
   getQueues,
   getTags,
-  getAuditLogs
+  getAuditLogs,
+  getReportsByStatus,
+  getReportsByQueue,
+  getReportsByTag,
+  getWhatsAppInstances,
+  connectWhatsAppInstance,
+  getFeatureFlags,
+  updateFeatureFlag,
+  mirrorAudio,
+  sendAudioMessage
 } from '../lib/api';
 
 // ===================== TICKETS =====================
