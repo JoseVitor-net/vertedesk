@@ -1,0 +1,29 @@
+{
+  "name": "vertedesk-api",
+  "version": "0.1.0",
+  "description": "Vértice Desk - API Backend (Fastify + Prisma)",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "dev": "nodemon server.js",
+    "start": "node server.js",
+    "migrate": "npx prisma migrate deploy"
+  },
+  "dependencies": {
+    "fastify": "^5.0.0",
+    "@fastify/cors": "^10.0.0",
+    "@fastify/websocket": "^11.0.0",
+    "prisma": "^5.0.0",
+    "@prisma/client": "^5.0.0",
+    "bcrypt": "^5.1.0",
+    "jsonwebtoken": "^9.0.0",
+    "axios": "^1.7.0",
+    "dotenv": "^16.4.0",
+    "uuid": "^9.0.0",
+    "redis": "^4.7.0",
+    "@minio/minio": "^7.1.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  }
+}

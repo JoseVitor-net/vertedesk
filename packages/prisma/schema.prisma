@@ -1,0 +1,149 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ===================== BASE MÚLTI-TENANT =====================
+
+model Tenant {
+  id            String      @default(uuid()) @db.Uuid @id @map("tenant_id")
+  key           String      @unique
+  name          String
+  plan          String      @default("pro")
+  status        String      @default("active")
+  featureFlags  Json?
+  queues        TenantQueue[]
+  tags          TenantTag[]
+  tickets       Ticket[]
+  users         User[]
+  instances     WhatsAppInstance[]
+  featureFlags2 TenantFeatureFlag[]
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+}
+
+model TenantQueue {
+  id            String      @default(uuid()) @db.Uuid @id @map("queue_id")
+  tenantId      String      @db.Uuid @map("tenant_id")
+  tenant        Tenant      @relation(fields: [tenantId], references: [id])
+  name          String
+  color         String      @default("#10b981")
+  sortOrder     Int         @default(0)
+  workingHours  Json?
+  tickets       Ticket[]
+  createdAt     DateTime    @default(now()) @map("created_at")
+}
+
+model TenantTag {
+  id            String      @default(uuid()) @db.Uuid @id @map("tag_id")
+  tenantId      String      @db.Uuid @map("tenant_id")
+  tenant        Tenant      @relation(fields: [tenantId], references: [id])
+  name          String
+  color         String?
+  sortOrder     Int         @default(0)
+  createdAt     DateTime    @default(now()) @map("created_at")
+}
+
+model User {
+  id                String      @default(uuid()) @db.Uuid @id @map("user_id")
+  tenantId          String?     @db.Uuid @map("tenant_id")
+  tenant            Tenant?     @relation(fields: [tenantId], references: [id])
+  email             String      @unique
+  password          String
+  name              String?
+  role              String      @default("atendente")
+  status            String      @default("active")
+  lastLoginAt       DateTime?   @map("last_login_at")
+  assignedTickets   Ticket[]
+  auditLogs         TicketAuditLog[]
+  createdAt         DateTime    @default(now()) @map("created_at")
+}
+
+model Ticket {
+  id                String      @default(uuid()) @db.Uuid @id @map("protocol_code")
+  tenantId          String      @db.Uuid @map("tenant_id")
+  tenant            Tenant      @relation(fields: [tenantId], references: [id])
+  contactId         String?     @map("contact_id")
+  queueId           String?     @db.Uuid @map("queue_id")
+  queue             TenantQueue? @relation(fields: [queueId], references: [id])
+  assignedToId      String?     @db.Uuid @map("assigned_to_id")
+  assignedTo        User?       @relation(fields: [assignedToId], references: [id])
+  status            String      @default("TRIAGING")
+  channelInstance   String
+  channelMode       String      @default("text")
+  aiSummary         String?
+  tag               String      @default("Dúvida Geral")
+  tagSource         String      @default("IA")
+  openedAt          DateTime    @default(now()) @map("opened_at")
+  closedAt          DateTime?   @map("closed_at")
+  waitingSince      DateTime?   @map("waiting_since")
+  messages          Message[]
+  auditLogs         TicketAuditLog[]
+  createdAt         DateTime    @default(now()) @map("created_at")
+  updatedAt         DateTime    @updatedAt @map("updated_at")
+}
+
+model Message {
+  id            String      @default(uuid()) @db.Uuid @id @map("message_id")
+  tenantId      String      @db.Uuid @map("tenant_id")
+  ticketId      String      @db.Uuid @map("ticket_id")
+  ticket        Ticket      @relation(fields: [ticketId], references: [id])
+  from          String      @default("client")
+  type          String      @default("text")
+  text          String?
+  duration      String?
+  transcription String?
+  src           String?
+  ttsEngine     String?
+  ttsVoice      String?
+  audioFormat   String      @default("ogg")
+  createdAt     DateTime    @default(now()) @map("created_at")
+}
+
+model TicketAuditLog {
+  id            String      @default(uuid()) @db.Uuid @id @map("audit_log_id")
+  tenantId      String      @db.Uuid @map("tenant_id")
+  ticketId      String      @db.Uuid @map("ticket_id")
+  ticket        Ticket      @relation(fields: [ticketId], references: [id])
+  actorUserId   String?     @db.Uuid @map("actor_user_id")
+  actorUser     User?       @relation(fields: [actorUserId], references: [id])
+  actorRole     String?
+  action        String
+  oldValue      String?
+  newValue      String?
+  description   String
+  createdAt     DateTime    @default(now()) @map("created_at")
+}
+
+model TenantFeatureFlag {
+  id            String      @default(uuid()) @db.Uuid @id @map("flag_id")
+  tenantId      String      @db.Uuid @map("tenant_id")
+  tenant        Tenant      @relation(fields: [tenantId], references: [id])
+  key           String
+  value         Boolean     @default(true)
+  activatedAt   DateTime?   @map("activated_at")
+  activatedBy   String?     @map("activated_by")
+  deactivatedAt DateTime?   @map("deactivated_at")
+  deactivatedBy String?     @map("deactivated_by")
+  reason        String?
+  createdAt     DateTime    @default(now()) @map("created_at")
+  @@unique([tenantId, key])
+}
+
+model WhatsAppInstance {
+  id            String      @default(uuid()) @db.Uuid @id @map("instance_id")
+  tenantId      String?     @db.Uuid @map("tenant_id")
+  tenant        Tenant?     @relation(fields: [tenantId], references: [id])
+  name          String
+  integration   String      @default("BAILEYS")
+  status        String      @default("DISCONNECTED")
+  qrCode        String?
+  phone         String?
+  lastSeen      DateTime?   @map("last_seen")
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+}
