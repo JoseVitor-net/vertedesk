@@ -1,0 +1,58 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: vdesk-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: vdesk
+      POSTGRES_USER: vdesk
+      POSTGRES_PASSWORD: vdesk_pwd
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vdesk -d vdesk"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    image: node:20-alpine
+    container_name: vdesk-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://vdesk:vdesk_pwd@postgres:5432/vdesk
+      NEXTAUTH_URL: http://localhost:3001
+      NEXTAUTH_SECRET: uma-chave-segura-qualquer-para-o-vertedesk-2026
+      NEXT_PUBLIC_API_URL: http://localhost:3001
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./packages/api:/app
+      - ./packages/api/node_modules:/app/node_modules
+    working_dir: /app
+    command: ["node", "server.js"]
+
+  web:
+    image: node:20-alpine
+    container_name: vdesk-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_API_URL: http://api:3001
+    ports:
+      - "3002:3002"
+    volumes:
+      - ./packages/web:/app
+      - ./packages/web/node_modules:/app/node_modules
+    working_dir: /app
+    command: ["npx", "next", "dev", "-p", "3002"]
+
+volumes:
+  pg_data:
