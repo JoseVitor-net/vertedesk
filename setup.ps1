@@ -54,6 +54,14 @@ NEXT_PUBLIC_API_URL="http://localhost:3001"
 
 # 4. Dependencias
 Write-Host "`n[4/7] Dependencias..." -ForegroundColor Yellow
+if (-not (Test-Path "$PSScriptRoot\node_modules")) {
+    Write-Host "  Instalando raiz (Prisma 5)..."
+    Push-Location $PSScriptRoot
+    npm.cmd install --silent 2>$null
+    Pop-Location
+}
+Write-Host "  Raiz OK" -ForegroundColor Green
+
 if (-not (Test-Path "$PSScriptRoot\packages\api\node_modules")) {
     Write-Host "  Instalando API..."
     Push-Location "$PSScriptRoot\packages\api"
@@ -72,17 +80,19 @@ Write-Host "  Frontend OK" -ForegroundColor Green
 
 # 5. Prisma + Migrations
 Write-Host "`n[5/7] Migrations..." -ForegroundColor Yellow
-Push-Location "$PSScriptRoot\packages\api"
-npm.cmd install --save-dev prisma@5 --silent 2>$null
-npm.cmd install @prisma/client@5 --silent 2>$null
-Pop-Location
+$prismaBin = "$PSScriptRoot\node_modules\.bin\prisma.cmd"
+if (-not (Test-Path $prismaBin)) {
+    Push-Location $PSScriptRoot
+    npm.cmd install --silent 2>$null
+    Pop-Location
+}
 
-$tables = docker exec vdesk-postgres psql -U vdesk -d vdesk -t -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public';" 2>$null
-if ($tables -and $tables.Trim() -gt "5") {
+$tables = docker exec vdesk-postgres psql -U vdesk -d vdesk -t -A -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public';" 2>$null
+if ($tables -and ([int]$tables.Trim()) -gt 5) {
     Write-Host "  Banco ja inicializado" -ForegroundColor Green
 } else {
     Push-Location $PSScriptRoot
-    npx.cmd prisma migrate dev --name init --schema packages/prisma/schema.prisma 2>$null
+    & $prismaBin migrate dev --name init --schema packages/prisma/schema.prisma
     Pop-Location
     Write-Host "  Migrations aplicadas" -ForegroundColor Green
 }
@@ -90,11 +100,11 @@ if ($tables -and $tables.Trim() -gt "5") {
 # 6. Seed
 Write-Host "`n[6/7] Seed..." -ForegroundColor Yellow
 $u = docker exec vdesk-postgres psql -U vdesk -d vdesk -t -A -c "SELECT COUNT(*) FROM \"User\";" 2>$null
-if ($u -and $u.Trim() -gt "0") {
+if ($u -and ([int]$u.Trim()) -gt 0) {
     Write-Host "  Dados ja existem" -ForegroundColor Green
 } else {
-    Push-Location "$PSScriptRoot\packages\prisma"
-    node seed.js 2>$null
+    Push-Location $PSScriptRoot
+    node packages\prisma\seed.js
     Pop-Location
     Write-Host "  Seed concluido" -ForegroundColor Green
 }

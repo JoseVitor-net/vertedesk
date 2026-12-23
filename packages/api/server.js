@@ -14,10 +14,12 @@ import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
 
 // ===================== CONFIGURAÇÃO =====================
-dotenv.config();
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+
+// Carrega o .env da RAIZ do projeto (funciona rodando de qualquer pasta)
+dotenv.config({ path: join(__dirname, '../../.env') });
+dotenv.config(); // fallback: .env no diretório atual (não sobrescreve o da raiz)
 
 // ===================== INICIALIZAÇÃO =====================
 const app = Fastify({ logger: true });

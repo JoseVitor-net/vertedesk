@@ -39,11 +39,15 @@ Plataforma multi-tenant de atendimento WhatsApp com triagem IA, filas por setor,
 git clone https://github.com/JoseVitor-net/vertedesk.git
 cd vertedesk
 
+# Instalar dependências da raiz (Prisma 5 + bcrypt do seed)
+npm install
+
 # Instalar dependências da API
 cd packages/api && npm install
 
 # Instalar dependências do Frontend
 cd ../web && npm install
+cd ../..
 ```
 
 ### 3. Banco de dados

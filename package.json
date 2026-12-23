@@ -1,0 +1,21 @@
+{
+  "name": "vertedesk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vértice Desk - Plataforma multi-tenant de atendimento WhatsApp",
+  "scripts": {
+    "generate": "prisma generate --schema packages/prisma/schema.prisma",
+    "migrate": "prisma migrate dev --schema packages/prisma/schema.prisma",
+    "migrate:deploy": "prisma migrate deploy --schema packages/prisma/schema.prisma",
+    "seed": "node packages/prisma/seed.js",
+    "api": "node packages/api/server.js",
+    "web": "next dev -p 3002"
+  },
+  "devDependencies": {
+    "@prisma/client": "5.22.0",
+    "prisma": "5.22.0"
+  },
+  "dependencies": {
+    "bcrypt": "^5.1.0"
+  }
+}

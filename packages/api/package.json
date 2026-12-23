@@ -6,15 +6,12 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon server.js",
-    "start": "node server.js",
-    "migrate": "npx prisma migrate deploy"
+    "start": "node server.js"
   },
   "dependencies": {
     "fastify": "^5.0.0",
     "@fastify/cors": "^10.0.0",
     "@fastify/websocket": "^11.0.0",
-    "prisma": "^5.0.0",
-    "@prisma/client": "^5.0.0",
     "bcrypt": "^5.1.0",
     "jsonwebtoken": "^9.0.0",
     "axios": "^1.7.0",
