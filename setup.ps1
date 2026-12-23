@@ -78,6 +78,11 @@ if (-not (Test-Path "$PSScriptRoot\packages\web\node_modules")) {
 }
 Write-Host "  Frontend OK" -ForegroundColor Green
 
+# Remove cliente "fantasma" do Prisma em packages/api: versoes antigas do package.json
+# instalavam la e sombreiam o da raiz, derrubando a API com "did not initialize yet"
+Remove-Item -Recurse -Force "$PSScriptRoot\packages\api\node_modules\@prisma" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$PSScriptRoot\packages\api\node_modules\.prisma" -ErrorAction SilentlyContinue
+
 # 5. Prisma + Migrations
 Write-Host "`n[5/7] Migrations..." -ForegroundColor Yellow
 $prismaBin = "$PSScriptRoot\node_modules\.bin\prisma.cmd"
@@ -86,6 +91,10 @@ if (-not (Test-Path $prismaBin)) {
     npm.cmd install --silent 2>$null
     Pop-Location
 }
+
+# SEMPRE gera o Prisma Client na raiz (mesmo com banco ja migrado, sem isso a API nao sobe)
+& $prismaBin generate --schema "$PSScriptRoot\packages\prisma\schema.prisma"
+Write-Host "  Prisma Client gerado" -ForegroundColor Green
 
 $tables = "0"
 try {
@@ -119,18 +128,32 @@ if ($p2) { $id2 = ($p2 -split '\s+')[-1]; Stop-Process -Id $id2 -Force -ErrorAct
 Start-Sleep -Seconds 2
 
 Write-Host "  API (porta 3001)..."
-Start-Process -FilePath "node" -ArgumentList "server.js" -WorkingDirectory "$PSScriptRoot\packages\api" -WindowStyle Minimized
-Start-Sleep -Seconds 5
+Remove-Item "$PSScriptRoot\api.log","$PSScriptRoot\api.err.log" -Force -ErrorAction SilentlyContinue
+Start-Process -FilePath "node" -ArgumentList "server.js" -WorkingDirectory "$PSScriptRoot\packages\api" -WindowStyle Minimized -RedirectStandardOutput "$PSScriptRoot\api.log" -RedirectStandardError "$PSScriptRoot\api.err.log"
+Start-Sleep -Seconds 6
 
 Write-Host "  Frontend (porta 3002)..."
-Start-Process -FilePath "npx.cmd" -ArgumentList "next","dev","-p","3002" -WorkingDirectory "$PSScriptRoot\packages\web" -WindowStyle Minimized
-Start-Sleep -Seconds 8
+Remove-Item "$PSScriptRoot\web.log","$PSScriptRoot\web.err.log" -Force -ErrorAction SilentlyContinue
+Start-Process -FilePath "npx.cmd" -ArgumentList "next","dev","-p","3002" -WorkingDirectory "$PSScriptRoot\packages\web" -WindowStyle Minimized -RedirectStandardOutput "$PSScriptRoot\web.log" -RedirectStandardError "$PSScriptRoot\web.err.log"
+Start-Sleep -Seconds 10
 
 # Resultado
 Write-Host "`n========================" -ForegroundColor Cyan
 $api = netstat -ano | findstr ":3001" | findstr "LISTENING"
 $web = netstat -ano | findstr ":3002" | findstr "LISTENING"
-if ($api) { Write-Host "  API      OK  http://localhost:3001" -ForegroundColor Green } else { Write-Host "  API      FALHOU" -ForegroundColor Red }
-if ($web) { Write-Host "  Frontend OK  http://localhost:3002" -ForegroundColor Green } else { Write-Host "  Frontend FALHOU" -ForegroundColor Red }
+if ($api) { Write-Host "  API      OK  http://localhost:3001" -ForegroundColor Green } else {
+    Write-Host "  API      FALHOU - ultimo erro:" -ForegroundColor Red
+    $e1 = Get-Content "$PSScriptRoot\api.err.log" -Tail 25 -ErrorAction SilentlyContinue
+    $e2 = Get-Content "$PSScriptRoot\api.log" -Tail 15 -ErrorAction SilentlyContinue
+    if ($e1) { Write-Host ($e1 -join "`n") -ForegroundColor Red }
+    if ($e2) { Write-Host ($e2 -join "`n") -ForegroundColor DarkGray }
+}
+if ($web) { Write-Host "  Frontend OK  http://localhost:3002" -ForegroundColor Green } else {
+    Write-Host "  Frontend FALHOU - ultimo erro:" -ForegroundColor Red
+    $w1 = Get-Content "$PSScriptRoot\web.err.log" -Tail 25 -ErrorAction SilentlyContinue
+    $w2 = Get-Content "$PSScriptRoot\web.log" -Tail 15 -ErrorAction SilentlyContinue
+    if ($w1) { Write-Host ($w1 -join "`n") -ForegroundColor Red }
+    if ($w2) { Write-Host ($w2 -join "`n") -ForegroundColor DarkGray }
+}
 Write-Host "`n  Login: gestor@cartorio.com / senha123" -ForegroundColor Yellow
 Write-Host ""
