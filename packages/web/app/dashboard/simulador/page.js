@@ -4,11 +4,10 @@
 // Simulador de Triagem IA
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { Sparkles, MessageSquareText, Mic, Loader2 } from 'lucide-react';
-import { useAuth } from '../../../hooks/useAuth';
 
 export default function SimuladorPage() {
-  const { user } = useAuth();
   const [mode, setMode] = useState('text');
   const [clientName, setClientName] = useState('Lucas Ferreira');
   const [message, setMessage] = useState('');
@@ -22,48 +21,40 @@ export default function SimuladorPage() {
     setResult(null);
 
     try {
-      // Chama a API de triagem
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/audio/mirror`, {
+      // Abre um ticket REAL no banco (protocolo, fila e etiqueta saem da triagem IA)
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/simulate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${localStorage.getItem('vdesk_token')}`,
         },
         body: JSON.stringify({
-          audio: message, // Para simulação, envia texto direto
-          tenantKey: user?.tenantKey || 'cartorio',
-          clientName,
+          message: message.trim(),
           mode,
+          clientName,
         }),
       });
 
-      if (response.ok) {
-        const data = await response.json();
-        setResult({
-          success: true,
-          protocol: `2026-${String(Math.floor(Math.random() * 900000) + 100000)}`,
-          tag: data.transcription ? 'Áudio Processado' : 'Dúvida Geral',
-          queue: 'Fila Padrão',
-          summary: data.responseText || 'Mensagem processada com sucesso.',
-        });
-      } else {
-        // Fallback: simula resultado
-        setResult({
-          success: true,
-          protocol: `2026-${String(Math.floor(Math.random() * 900000) + 100000)}`,
-          tag: mode === 'audio' ? 'Áudio Processado' : 'Dúvida Geral',
-          queue: 'Fila Padrão',
-          summary: 'Simulação de triagem concluída. Em produção, seria classificado por IA.',
-        });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || `A API respondeu com status ${response.status}`);
       }
-    } catch (error) {
-      // Fallback para simulação
+
+      const data = await response.json();
       setResult({
         success: true,
-        protocol: `2026-${String(Math.floor(Math.random() * 900000) + 100000)}`,
-        tag: mode === 'audio' ? 'Áudio Processado' : 'Dúvida Geral',
-        queue: 'Fila Padrão',
-        summary: 'Simulação de triagem concluída (modo offline).',
+        protocol: data.protocol,
+        tag: data.tag || 'Dúvida Geral',
+        queue: data.queue || 'Sem fila',
+        summary: data.summary || 'Mensagem recebida e classificada pela triagem.',
+      });
+    } catch (error) {
+      // Sem fallback fingido: se não gravou, o usuário precisa saber
+      setResult({
+        success: false,
+        error:
+          error.message ||
+          'Não foi possível falar com a API (localhost:3001). Confira se ela está rodando.',
       });
     } finally {
       setProcessing(false);
@@ -182,7 +173,16 @@ export default function SimuladorPage() {
         </div>
 
         {/* Result */}
-        {result && (
+        {result && !result.success && (
+          <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-2xl p-5 space-y-2">
+            <h3 className="text-sm font-bold text-red-700 dark:text-red-300">
+              ❌ Não foi possível abrir o ticket
+            </h3>
+            <p className="text-xs text-red-600 dark:text-red-400">{result.error}</p>
+          </div>
+        )}
+
+        {result && result.success && (
           <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-5 space-y-3">
             <h3 className="text-sm font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
               ✅ Ticket Criado com Sucesso
@@ -211,6 +211,12 @@ export default function SimuladorPage() {
               </p>
               <p className="text-xs text-slate-700 dark:text-slate-200">{result.summary}</p>
             </div>
+            <Link
+              href="/dashboard/atendimento"
+              className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:underline"
+            >
+              Abrir na fila de atendimento →
+            </Link>
           </div>
         )}
       </div>

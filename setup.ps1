@@ -96,19 +96,12 @@ if (-not (Test-Path $prismaBin)) {
 & $prismaBin generate --schema "$PSScriptRoot\packages\prisma\schema.prisma"
 Write-Host "  Prisma Client gerado" -ForegroundColor Green
 
-$tables = "0"
-try {
-    $out = docker exec vdesk-postgres psql -U vdesk -d vdesk -t -A -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public';" 2>$null
-    if ($out) { $tables = $out.Trim() }
-} catch { $tables = "0" }
-
-if ([int]$tables -gt 5) {
-    Write-Host "  Banco ja inicializado" -ForegroundColor Green
-} else {
-    Write-Host "  Aplicando schema..."
-    & $prismaBin migrate dev --name init --schema "$PSScriptRoot\packages\prisma\schema.prisma"
-    Write-Host "  Migrations aplicadas" -ForegroundColor Green
-}
+# Migrations SEMPRE: `migrate deploy` aplica só o que falta (idempotente),
+# cria o banco do zero se preciso e não mexe no que já existe.
+# Antes só rodava em banco novo, então atualização nunca aplicava schema novo.
+Write-Host "  Aplicando migrations pendentes..."
+& $prismaBin migrate deploy --schema "$PSScriptRoot\packages\prisma\schema.prisma"
+Write-Host "  Migrations aplicadas" -ForegroundColor Green
 
 # 6. Seed (idempotente - todos os registros usam upsert, pode rodar sempre)
 Write-Host "`n[6/7] Seed..." -ForegroundColor Yellow

@@ -19,7 +19,7 @@ export default function ProtocolosPage() {
   const filteredTickets = tickets.filter((t) => {
     const matchSearch =
       !search ||
-      (t.protocol_code && t.protocol_code.toLowerCase().includes(search.toLowerCase())) ||
+      (t.protocol && t.protocol.toLowerCase().includes(search.toLowerCase())) ||
       (t.contactId && t.contactId.toLowerCase().includes(search.toLowerCase())) ||
       (t.tag && t.tag.toLowerCase().includes(search.toLowerCase()));
     const matchStatus = statusFilter === 'all' || t.status === statusFilter;
@@ -124,8 +124,8 @@ export default function ProtocolosPage() {
                 </tr>
               ) : (
                 filteredTickets.map((ticket) => (
-                  <tr key={ticket.protocol_code} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                    <td className="px-4 py-3 font-medium">#{ticket.protocol_code}</td>
+                  <tr key={ticket.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="px-4 py-3 font-medium">#{ticket.protocol}</td>
                     <td className="px-4 py-3">{ticket.contactId || 'N/A'}</td>
                     <td className="px-4 py-3 text-indigo-600 dark:text-indigo-400">
                       {ticket.queue?.name || '-'}

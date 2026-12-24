@@ -77,7 +77,7 @@ export default function AtendimentoPage() {
     const matchSearch =
       !queueSearch ||
       (t.contactId && t.contactId.toLowerCase().includes(queueSearch.toLowerCase())) ||
-      (t.protocol_code && t.protocol_code.toLowerCase().includes(queueSearch.toLowerCase())) ||
+      (t.protocol && t.protocol.toLowerCase().includes(queueSearch.toLowerCase())) ||
       (t.tag && t.tag.toLowerCase().includes(queueSearch.toLowerCase()));
     return matchFilter && matchSearch;
   });
@@ -148,7 +148,7 @@ export default function AtendimentoPage() {
       <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
         <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Protocolo</p>
         <p className="text-lg font-bold text-indigo-500 dark:text-indigo-400 tabular-nums">
-          #{selectedTicket.protocol_code}
+          #{selectedTicket.protocol}
         </p>
         <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
           {selectedTicket.contactId || 'Cliente'} ·{' '}
@@ -299,7 +299,7 @@ export default function AtendimentoPage() {
             <div className="p-6 text-center text-xs text-slate-400">Fila vazia.</div>
           ) : (
             filteredTickets.map((ticket) => {
-              const isSelected = ticket.protocol_code === selectedTicketId;
+              const isSelected = ticket.id === selectedTicketId;
               const lastMsg = ticket.messages?.[ticket.messages.length - 1];
               const preview = lastMsg
                 ? lastMsg.type === 'audio'
@@ -310,8 +310,8 @@ export default function AtendimentoPage() {
                 : 'Sem mensagens';
               return (
                 <button
-                  key={ticket.protocol_code}
-                  onClick={() => setSelectedTicketId(ticket.protocol_code)}
+                  key={ticket.id}
+                  onClick={() => setSelectedTicketId(ticket.id)}
                   className={`w-full text-left p-3 transition border-l-2 ${
                     isSelected
                       ? 'bg-indigo-50/70 dark:bg-indigo-500/10 border-l-indigo-500'
@@ -337,7 +337,7 @@ export default function AtendimentoPage() {
                         </span>
                       </div>
                       <p className="text-[10px] font-semibold text-indigo-500 dark:text-indigo-400 tabular-nums truncate">
-                        #{ticket.protocol_code}
+                        #{ticket.protocol}
                       </p>
                     </div>
                   </div>
@@ -379,7 +379,7 @@ export default function AtendimentoPage() {
                       {selectedTicket.contactId || 'Cliente'}
                     </span>
                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-500 dark:text-indigo-400 tabular-nums">
-                      #{selectedTicket.protocol_code}
+                      #{selectedTicket.protocol}
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">

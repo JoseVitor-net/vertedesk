@@ -41,13 +41,19 @@ try {
   redis = null;
 }
 
-// MinIO (opcional)
+// MinIO (opcional) - MINIO_ENDPOINT pode vir como "localhost" ou "http://localhost:9000"
 let minioClient = null;
 try {
+  const rawEndpoint = (process.env.MINIO_ENDPOINT || 'localhost').trim();
+  const endpointUrl = new URL(rawEndpoint.includes('://') ? rawEndpoint : `http://${rawEndpoint}`);
   minioClient = new Minio.Client({
-    endPoint: process.env.MINIO_ENDPOINT || 'localhost',
-    port: 9000,
-    useSSL: false,
+    endPoint: endpointUrl.hostname,
+    port: endpointUrl.port
+      ? Number(endpointUrl.port)
+      : endpointUrl.protocol === 'https:'
+        ? 443
+        : 9000,
+    useSSL: endpointUrl.protocol === 'https:',
     accessKey: process.env.MINIO_ROOT_USER || 'minioadmin',
     secretKey: process.env.MINIO_ROOT_PASSWORD || 'minioadmin'
   });
@@ -85,6 +91,14 @@ app.post('/api/auth/login', async (request, reply) => {
       { expiresIn: '1d' }
     );
     
+    // Nome/chave da empresa - o layout do dashboard exibe user.tenantName
+    const tenant = user.tenantId
+      ? await prisma.tenant.findUnique({
+          where: { id: user.tenantId },
+          select: { name: true, key: true }
+        })
+      : null;
+    
     // Salva token no Redis (se disponível)
     if (redis && redis.isReady) {
       try {
@@ -101,7 +115,9 @@ app.post('/api/auth/login', async (request, reply) => {
         email: user.email,
         name: user.name,
         role: user.role,
-        tenantId: user.tenantId
+        tenantId: user.tenantId,
+        tenantName: tenant?.name || null,
+        tenantKey: tenant?.key || null
       }
     };
   } catch (error) {
@@ -138,6 +154,27 @@ function requireRole(roles) {
   };
 }
 
+// ===================== HELPERS DE ESCOPO =====================
+
+// Super admin enxerga todas as empresas; os demais só a própria.
+// Sem isso, `where: { tenantId: null }` (super admin) voltava sempre vazio.
+function tenantScope(user) {
+  return user.role === 'super_admin' ? {} : { tenantId: user.tenantId };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Busca ticket aceitando o UUID interno OU o protocolo humano (2026-000001),
+// sempre restrito ao tenant de quem faz a requisição (evita leitura entre empresas).
+async function findTicket(user, ident, include) {
+  if (!ident) return null;
+  const where = UUID_RE.test(ident) ? { id: ident } : { protocol: ident };
+  return prisma.ticket.findFirst({
+    where: { ...where, ...tenantScope(user) },
+    include,
+  });
+}
+
 // ===================== ROTAS DE TENANT =====================
 
 // GET /api/tenants - Lista todos os tenants (super_admin)
@@ -165,9 +202,8 @@ app.get('/api/tenants/:key', { preHandler: [authenticate, requireRole(['super_ad
 
 // GET /api/queues - Lista filas do tenant
 app.get('/api/queues', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
   const queues = await prisma.tenantQueue.findMany({
-    where: { tenantId },
+    where: { ...tenantScope(request.user) },
     orderBy: { sortOrder: 'asc' }
   });
   return queues;
@@ -176,6 +212,9 @@ app.get('/api/queues', { preHandler: [authenticate, requireRole(['super_admin', 
 // POST /api/queues - Cria nova fila (gestor only)
 app.post('/api/queues', { preHandler: [authenticate, requireRole(['super_admin', 'gestor'])] }, async (request, reply) => {
   const tenantId = request.user.tenantId;
+  if (!tenantId) {
+    return reply.code(400).send({ error: 'Super admin não tem empresa definida' });
+  }
   const { name, color, workingHours } = request.body;
   
   const queue = await prisma.tenantQueue.create({
@@ -196,8 +235,15 @@ app.put('/api/queues/:id', { preHandler: [authenticate, requireRole(['super_admi
   const { id } = request.params;
   const { name, color, workingHours } = request.body;
   
+  const existing = await prisma.tenantQueue.findFirst({
+    where: { id, ...tenantScope(request.user) }
+  });
+  if (!existing) {
+    return reply.code(404).send({ error: 'Fila não encontrada' });
+  }
+  
   const queue = await prisma.tenantQueue.update({
-    where: { id },
+    where: { id: existing.id },
     data: { name, color, workingHours }
   });
   
@@ -208,7 +254,19 @@ app.put('/api/queues/:id', { preHandler: [authenticate, requireRole(['super_admi
 app.delete('/api/queues/:id', { preHandler: [authenticate, requireRole(['super_admin', 'gestor'])] }, async (request, reply) => {
   const { id } = request.params;
   
-  await prisma.tenantQueue.delete({ where: { id } });
+  const existing = await prisma.tenantQueue.findFirst({
+    where: { id, ...tenantScope(request.user) }
+  });
+  if (!existing) {
+    return reply.code(404).send({ error: 'Fila não encontrada' });
+  }
+  
+  const inUse = await prisma.ticket.count({ where: { queueId: existing.id } });
+  if (inUse > 0) {
+    return reply.code(409).send({ error: `Fila em uso por ${inUse} ticket(s)` });
+  }
+  
+  await prisma.tenantQueue.delete({ where: { id: existing.id } });
   return reply.code(204).send();
 });
 
@@ -216,9 +274,8 @@ app.delete('/api/queues/:id', { preHandler: [authenticate, requireRole(['super_a
 
 // GET /api/tags - Lista tags do tenant
 app.get('/api/tags', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
   const tags = await prisma.tenantTag.findMany({
-    where: { tenantId },
+    where: { ...tenantScope(request.user) },
     orderBy: { sortOrder: 'asc' }
   });
   return tags;
@@ -227,6 +284,9 @@ app.get('/api/tags', { preHandler: [authenticate, requireRole(['super_admin', 'g
 // POST /api/tags - Cria nova tag (gestor only)
 app.post('/api/tags', { preHandler: [authenticate, requireRole(['super_admin', 'gestor'])] }, async (request, reply) => {
   const tenantId = request.user.tenantId;
+  if (!tenantId) {
+    return reply.code(400).send({ error: 'Super admin não tem empresa definida' });
+  }
   const { name, color } = request.body;
   
   const tag = await prisma.tenantTag.create({
@@ -240,10 +300,9 @@ app.post('/api/tags', { preHandler: [authenticate, requireRole(['super_admin', '
 
 // GET /api/tickets - Lista tickets do tenant
 app.get('/api/tickets', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
   const { queueId, status, assignedToId } = request.query;
   
-  const where = { tenantId };
+  const where = { ...tenantScope(request.user) };
   if (queueId) where.queueId = queueId;
   if (status) where.status = status;
   if (assignedToId) where.assignedToId = assignedToId;
@@ -261,18 +320,13 @@ app.get('/api/tickets', { preHandler: [authenticate, requireRole(['super_admin',
   return tickets;
 });
 
-// GET /api/tickets/:id - Detalhes do ticket
+// GET /api/tickets/:id - Detalhes do ticket (:id aceita UUID ou protocolo)
 app.get('/api/tickets/:id', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
-  const { id } = request.params;
-  
-  const ticket = await prisma.ticket.findUnique({
-    where: { protocol_code: id },
-    include: {
-      queue: true,
-      assignedTo: true,
-      messages: { orderBy: { createdAt: 'asc' } },
-      auditLogs: { orderBy: { createdAt: 'desc' } }
-    }
+  const ticket = await findTicket(request.user, request.params.id, {
+    queue: true,
+    assignedTo: true,
+    messages: { orderBy: { createdAt: 'asc' } },
+    auditLogs: { orderBy: { createdAt: 'desc' } }
   });
   
   if (!ticket) {
@@ -285,36 +339,38 @@ app.get('/api/tickets/:id', { preHandler: [authenticate, requireRole(['super_adm
 // POST /api/tickets - Cria novo ticket
 app.post('/api/tickets', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
   const tenantId = request.user.tenantId;
+  if (!tenantId) {
+    return reply.code(400).send({ error: 'Super admin não tem empresa definida' });
+  }
   const { contactId, queueId, assignedToId, channelInstance, channelMode, tag, tagSource } = request.body;
   
-  // Gera protocolo automaticamente (formato: 2026-000XXX)
-  const year = new Date().getFullYear();
-  const count = await prisma.ticket.count({ where: { tenantId } });
-  const seq = String(count + 1).padStart(6, '0');
-  const protocolCode = `${year}-${seq}`;
-  
-  const ticket = await prisma.ticket.create({
-    data: {
-      protocol_code: protocolCode,
-      tenantId,
-      contactId,
-      queueId,
-      assignedToId,
-      channelInstance,
-      channelMode,
-      tag,
-      tagSource,
-      status: 'TRIAGING',
-      waitingSince: new Date()
-    }
+  // Protocolo sequencial por tenant, gerado na MESMA transação do insert
+  // (advisory lock impede colisão entre criações simultâneas)
+  const ticket = await prisma.$transaction(async (tx) => {
+    const protocol = await generateProtocol(tx, tenantId);
+    return tx.ticket.create({
+      data: {
+        protocol,
+        tenantId,
+        contactId: contactId || null,
+        queueId: queueId || null,
+        assignedToId: assignedToId || null,
+        channelInstance: channelInstance || 'manual',
+        channelMode: channelMode || 'text',
+        tag: tag || 'Dúvida Geral',
+        tagSource: tagSource || 'IA',
+        status: 'TRIAGING',
+        waitingSince: new Date()
+      }
+    });
   });
   
   // Gera log de auditoria
   await prisma.ticketAuditLog.create({
     data: {
       tenantId,
-      ticketId: ticket.protocol_code,
-      actorUser: request.user.userId,
+      ticketId: ticket.id,
+      actorUserId: request.user.userId,
       actorRole: request.user.role,
       action: 'ticket_created',
       oldValue: null,
@@ -326,13 +382,12 @@ app.post('/api/tickets', { preHandler: [authenticate, requireRole(['super_admin'
   return reply.code(201).send(ticket);
 });
 
-// PATCH /api/tickets/:id - Atualiza ticket
+// PATCH /api/tickets/:id - Atualiza ticket (:id aceita UUID ou protocolo)
 app.patch('/api/tickets/:id', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
-  const { id } = request.params;
   const { status, queueId, assignedToId, tag, tagSource } = request.body;
   
-  // Busca o ticket atual para comparação
-  const ticket = await prisma.ticket.findUnique({ where: { protocol_code: id } });
+  // Busca o ticket atual para comparação (já restrito ao tenant)
+  const ticket = await findTicket(request.user, request.params.id);
   if (!ticket) {
     return reply.code(404).send({ error: 'Ticket não encontrado' });
   }
@@ -345,7 +400,7 @@ app.patch('/api/tickets/:id', { preHandler: [authenticate, requireRole(['super_a
   if (tagSource) updateData.tagSource = tagSource;
   
   const updatedTicket = await prisma.ticket.update({
-    where: { protocol_code: id },
+    where: { id: ticket.id },
     data: updateData
   });
   
@@ -355,8 +410,8 @@ app.patch('/api/tickets/:id', { preHandler: [authenticate, requireRole(['super_a
   if (status && status !== ticket.status) {
     auditLogs.push({
       tenantId: ticket.tenantId,
-      ticketId: ticket.protocol_code,
-      actorUser: request.user.userId,
+      ticketId: ticket.id,
+      actorUserId: request.user.userId,
       actorRole: request.user.role,
       action: 'status_change',
       oldValue: ticket.status,
@@ -368,8 +423,8 @@ app.patch('/api/tickets/:id', { preHandler: [authenticate, requireRole(['super_a
   if (tag && tag !== ticket.tag) {
     auditLogs.push({
       tenantId: ticket.tenantId,
-      ticketId: ticket.protocol_code,
-      actorUser: request.user.userId,
+      ticketId: ticket.id,
+      actorUserId: request.user.userId,
       actorRole: request.user.role,
       action: 'tag_change',
       oldValue: ticket.tag,
@@ -381,8 +436,8 @@ app.patch('/api/tickets/:id', { preHandler: [authenticate, requireRole(['super_a
   if (queueId && queueId !== ticket.queueId) {
     auditLogs.push({
       tenantId: ticket.tenantId,
-      ticketId: ticket.protocol_code,
-      actorUser: request.user.userId,
+      ticketId: ticket.id,
+      actorUserId: request.user.userId,
       actorRole: request.user.role,
       action: 'queue_change',
       oldValue: ticket.queueId,
@@ -400,28 +455,34 @@ app.patch('/api/tickets/:id', { preHandler: [authenticate, requireRole(['super_a
 
 // ===================== ROTAS DE MENSAGENS =====================
 
-// GET /api/tickets/:id/messages - Lista mensagens do ticket
+// GET /api/tickets/:id/messages - Lista mensagens do ticket (:id aceita UUID ou protocolo)
 app.get('/api/tickets/:id/messages', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
-  const { id } = request.params;
+  const ticket = await findTicket(request.user, request.params.id);
+  if (!ticket) {
+    return reply.code(404).send({ error: 'Ticket não encontrado' });
+  }
   
   const messages = await prisma.message.findMany({
-    where: { ticketId: id },
+    where: { tenantId: ticket.tenantId, ticketId: ticket.id },
     orderBy: { createdAt: 'asc' }
   });
   
   return messages;
 });
 
-// POST /api/tickets/:id/messages - Cria nova mensagem
+// POST /api/tickets/:id/messages - Cria nova mensagem (:id aceita UUID ou protocolo)
 app.post('/api/tickets/:id/messages', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
-  const { id } = request.params;
-  const tenantId = request.user.tenantId;
+  const ticket = await findTicket(request.user, request.params.id);
+  if (!ticket) {
+    return reply.code(404).send({ error: 'Ticket não encontrado' });
+  }
+  
   const { from, type, text, duration, transcription, src, ttsEngine, ttsVoice, audioFormat } = request.body;
   
   const message = await prisma.message.create({
     data: {
-      tenantId,
-      ticketId: id,
+      tenantId: ticket.tenantId,
+      ticketId: ticket.id,
       from: from || 'agent',
       type: type || 'text',
       text,
@@ -434,6 +495,12 @@ app.post('/api/tickets/:id/messages', { preHandler: [authenticate, requireRole([
     }
   });
   
+  // Mantém a fila ordenada por atividade recente
+  await prisma.ticket.update({
+    where: { id: ticket.id },
+    data: { updatedAt: new Date() }
+  });
+  
   return reply.code(201).send(message);
 });
 
@@ -441,12 +508,17 @@ app.post('/api/tickets/:id/messages', { preHandler: [authenticate, requireRole([
 
 // GET /api/audit - Lista logs de auditoria (gestor + supervisor)
 app.get('/api/audit', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
   const { ticketId, actorRole } = request.query;
   
-  const where = { tenantId };
-  if (ticketId) where.ticketId = ticketId;
+  const where = { ...tenantScope(request.user) };
   if (actorRole) where.actorRole = actorRole;
+  
+  // ticketId pode vir como UUID ou como protocolo (2026-000001)
+  if (ticketId) {
+    const ticket = await findTicket(request.user, ticketId);
+    if (!ticket) return [];
+    where.ticketId = ticket.id;
+  }
   
   const logs = await prisma.ticketAuditLog.findMany({
     where,
@@ -463,6 +535,7 @@ app.get('/api/audit', { preHandler: [authenticate, requireRole(['super_admin', '
 // Importar serviços de áudio
 import { transcribeAudio, textToSpeech, mirrorAudioPipeline } from './src/services/audio-pipeline.js';
 import { sendText, sendAudio, sendMirroredAudio, formatPhoneNumber, parseWebhookMessage } from './src/services/evolution-client.js';
+import { generateProtocol } from './src/services/protocol-generator.js';
 
 // POST /api/audio/transcribe - Transcreve áudio usando Whisper
 app.post('/api/audio/transcribe', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
@@ -582,40 +655,44 @@ app.post('/api/webhook/evolution', async (request, reply) => {
       }
     }
     
-    // Busca ou cria ticket
+    // O tenant é resolvido SOMENTE pela instância cadastrada. Nunca pelo corpo
+    // da requisição: senão qualquer um injetaria mensagens em outra empresa.
+    const instanceName = typeof instance === 'string' && instance.trim() ? instance.trim() : null;
+    const whatsappInstance = instanceName
+      ? await prisma.whatsAppInstance.findFirst({ where: { name: instanceName } })
+      : null;
+    const tenantId = whatsappInstance?.tenantId || process.env.TENANT_ID || null;
+    
+    if (!tenantId) {
+      console.warn(`Webhook ignorado: instância "${instanceName}" não cadastrada`);
+      return reply.code(200).send({ ok: true, ignored: true });
+    }
+    
+    // Busca ou cria ticket - sempre dentro do tenant da instância
     let ticket = await prisma.ticket.findFirst({
       where: {
+        tenantId,
         contactId: from,
         status: { in: ['TRIAGING', 'WAITING', 'IN_PROGRESS'] }
-      }
+      },
+      orderBy: { updatedAt: 'desc' }
     });
     
     if (!ticket) {
-      // Identifica tenant pela instância
-      const whatsappInstance = await prisma.whatsAppInstance.findFirst({
-        where: { name: instance }
-      });
-      
-      const tenantId = whatsappInstance?.tenantId || request.body.tenantId || process.env.TENANT_ID;
-      
-      // Gera protocolo
-      const year = new Date().getFullYear();
-      const count = await prisma.ticket.count({ where: { tenantId } });
-      const seq = String(count + 1).padStart(6, '0');
-      const protocolCode = `${year}-${seq}`;
-      
       // Classificação IA (se habilitado)
       let tag = 'Dúvida Geral';
       let queue = null;
       let aiSummary = null;
       
       try {
-        const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
-        const tenantKey = tenant?.key || 'default';
+        const tenant = await prisma.tenant.findUnique({
+          where: { id: tenantId },
+          select: { key: true }
+        });
         
-        // Importar serviço de triagem
+        // Importar serviço de triagem (dinâmico: lê as chaves de IA depois do dotenv)
         const { classifyIntent } = await import('./src/services/ai-triage.js');
-        const classification = await classifyIntent(tenantKey, message, type);
+        const classification = await classifyIntent(tenant?.key || 'default', message, type);
         
         tag = classification.tag;
         aiSummary = classification.summary;
@@ -628,27 +705,31 @@ app.post('/api/webhook/evolution', async (request, reply) => {
         console.warn('AI classification failed:', error.message);
       }
       
-      ticket = await prisma.ticket.create({
-        data: {
-          protocol_code: protocolCode,
-          tenantId,
-          contactId: from,
-          queueId: queue?.id,
-          channelInstance: instance,
-          channelMode: type,
-          aiSummary,
-          tag,
-          tagSource: 'IA',
-          status: 'TRIAGING',
-          waitingSince: new Date()
-        }
+      // Protocolo sequencial na mesma transação do insert (sem colisão)
+      ticket = await prisma.$transaction(async (tx) => {
+        const protocol = await generateProtocol(tx, tenantId);
+        return tx.ticket.create({
+          data: {
+            protocol,
+            tenantId,
+            contactId: from,
+            queueId: queue?.id || null,
+            channelInstance: instanceName || 'whatsapp',
+            channelMode: type,
+            aiSummary,
+            tag,
+            tagSource: 'IA',
+            status: 'TRIAGING',
+            waitingSince: new Date()
+          }
+        });
       });
       
       // Log de auditoria
       await prisma.ticketAuditLog.create({
         data: {
           tenantId,
-          ticketId: ticket.protocol_code,
+          ticketId: ticket.id,
           actorRole: 'ia',
           action: 'ticket_created',
           oldValue: null,
@@ -658,14 +739,14 @@ app.post('/api/webhook/evolution', async (request, reply) => {
       });
       
       // TODO: Enviar confirmação automática ao cliente
-      // await sendText(instance, from, `Olá! Recebi sua mensagem. Protocolo: #${protocolCode}`);
+      // await sendText(instance, from, `Olá! Recebi sua mensagem. Protocolo: #${ticket.protocol}`);
     }
     
     // Salva mensagem
     const messageRecord = await prisma.message.create({
       data: {
         tenantId: ticket.tenantId,
-        ticketId: ticket.protocol_code,
+        ticketId: ticket.id,
         from: 'client',
         type,
         text: message || transcription,
@@ -677,13 +758,14 @@ app.post('/api/webhook/evolution', async (request, reply) => {
     
     // Atualiza timestamp do ticket
     await prisma.ticket.update({
-      where: { protocol_code: ticket.protocol_code },
+      where: { id: ticket.id },
       data: { updatedAt: new Date() }
     });
     
     return reply.code(200).send({ 
       ok: true, 
-      ticketId: ticket.protocol_code, 
+      ticketId: ticket.id,
+      protocol: ticket.protocol,
       messageId: messageRecord.id 
     });
     
@@ -695,10 +777,8 @@ app.post('/api/webhook/evolution', async (request, reply) => {
 
 // GET /api/whatsapp/instances - Lista instâncias do tenant
 app.get('/api/whatsapp/instances', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
-  
   const instances = await prisma.whatsAppInstance.findMany({
-    where: { tenantId },
+    where: { ...tenantScope(request.user) },
     orderBy: { createdAt: 'desc' }
   });
   
@@ -710,7 +790,9 @@ app.get('/api/whatsapp/instances/:id/status', { preHandler: [authenticate, requi
   const { id } = request.params;
   
   try {
-    const dbInstance = await prisma.whatsAppInstance.findUnique({ where: { id } });
+    const dbInstance = await prisma.whatsAppInstance.findFirst({
+      where: { id, ...tenantScope(request.user) }
+    });
     
     if (!dbInstance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
@@ -731,7 +813,7 @@ app.get('/api/whatsapp/instances/:id/status', { preHandler: [authenticate, requi
     
     // Atualiza no banco
     await prisma.whatsAppInstance.update({
-      where: { id },
+      where: { id: dbInstance.id },
       data: { status, phone, updatedAt: new Date() }
     });
     
@@ -745,12 +827,19 @@ app.get('/api/whatsapp/instances/:id/status', { preHandler: [authenticate, requi
 // POST /api/whatsapp/instances - Cria instância WhatsApp
 app.post('/api/whatsapp/instances', { preHandler: [authenticate, requireRole(['super_admin', 'gestor'])] }, async (request, reply) => {
   const tenantId = request.user.tenantId;
+  if (!tenantId) {
+    return reply.code(400).send({ error: 'Super admin não tem empresa definida' });
+  }
   const { name, integration } = request.body;
   
-  const instance = await prisma.whatsappInstance.create({
+  if (!name || !String(name).trim()) {
+    return reply.code(400).send({ error: 'Nome da instância é obrigatório' });
+  }
+  
+  const instance = await prisma.whatsAppInstance.create({
     data: {
       tenantId,
-      name,
+      name: String(name).trim(),
       integration: integration || 'BAILEYS',
       status: 'DISCONNECTED'
     }
@@ -764,8 +853,10 @@ app.post('/api/whatsapp/instances/:id/connect', { preHandler: [authenticate, req
   const { id } = request.params;
   
   try {
-    // Busca instância no banco
-    const dbInstance = await prisma.whatsAppInstance.findUnique({ where: { id } });
+    // Busca instância no banco (restrita ao tenant)
+    const dbInstance = await prisma.whatsAppInstance.findFirst({
+      where: { id, ...tenantScope(request.user) }
+    });
     
     if (!dbInstance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
@@ -796,7 +887,7 @@ app.post('/api/whatsapp/instances/:id/connect', { preHandler: [authenticate, req
     
     // Atualiza no banco
     const instance = await prisma.whatsAppInstance.update({
-      where: { id },
+      where: { id: dbInstance.id },
       data: { 
         status,
         qrCode,
@@ -815,10 +906,9 @@ app.post('/api/whatsapp/instances/:id/connect', { preHandler: [authenticate, req
 
 // GET /api/reports/tickets-by-status - Tickets por status
 app.get('/api/reports/tickets-by-status', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
   const { startDate, endDate } = request.query;
   
-  const where = { tenantId };
+  const where = { ...tenantScope(request.user) };
   if (startDate && endDate) {
     where.openedAt = {
       gte: new Date(startDate),
@@ -848,10 +938,8 @@ app.get('/api/reports/tickets-by-status', { preHandler: [authenticate, requireRo
 
 // GET /api/reports/tickets-by-queue - Tickets por fila
 app.get('/api/reports/tickets-by-queue', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
-  
   const queues = await prisma.tenantQueue.findMany({
-    where: { tenantId },
+    where: { ...tenantScope(request.user) },
     include: {
       tickets: {
         select: { status: true }
@@ -873,10 +961,9 @@ app.get('/api/reports/tickets-by-queue', { preHandler: [authenticate, requireRol
 
 // GET /api/reports/tickets-by-tag - Tickets por etiqueta
 app.get('/api/reports/tickets-by-tag', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
   const { startDate, endDate } = request.query;
   
-  const where = { tenantId };
+  const where = { ...tenantScope(request.user) };
   if (startDate && endDate) {
     where.openedAt = {
       gte: new Date(startDate),
@@ -901,10 +988,8 @@ app.get('/api/reports/tickets-by-tag', { preHandler: [authenticate, requireRole(
 
 // GET /api/feature-flags - Lista feature flags do tenant
 app.get('/api/feature-flags', { preHandler: [authenticate, requireRole(['super_admin', 'gestor'])] }, async (request, reply) => {
-  const tenantId = request.user.tenantId;
-  
   const flags = await prisma.tenantFeatureFlag.findMany({
-    where: { tenantId }
+    where: { ...tenantScope(request.user) }
   });
   
   return flags;
@@ -913,7 +998,14 @@ app.get('/api/feature-flags', { preHandler: [authenticate, requireRole(['super_a
 // POST /api/feature-flags - Atualiza feature flag
 app.post('/api/feature-flags', { preHandler: [authenticate, requireRole(['super_admin', 'gestor'])] }, async (request, reply) => {
   const tenantId = request.user.tenantId;
+  if (!tenantId) {
+    return reply.code(400).send({ error: 'Super admin não tem empresa definida' });
+  }
   const { key, value, reason } = request.body;
+  
+  if (!key) {
+    return reply.code(400).send({ error: 'Chave da flag é obrigatória' });
+  }
   
   const flag = await prisma.tenantFeatureFlag.upsert({
     where: {
@@ -938,6 +1030,109 @@ app.post('/api/feature-flags', { preHandler: [authenticate, requireRole(['super_
   });
   
   return flag;
+});
+
+// ===================== SIMULAÇÃO (ambiente de teste) =====================
+
+// POST /api/simulate - Simula uma mensagem de cliente: tria com IA e abre
+// um ticket REAL no banco (o simulador do front não pode inventar protocolo).
+app.post('/api/simulate', { preHandler: [authenticate, requireRole(['super_admin', 'gestor', 'supervisor', 'atendente'])] }, async (request, reply) => {
+  const tenantId = request.user.tenantId;
+  if (!tenantId) {
+    return reply.code(400).send({ error: 'Super admin não tem empresa definida para simular' });
+  }
+  
+  const { message, mode, clientName } = request.body || {};
+  const text = String(message || '').trim();
+  if (!text) {
+    return reply.code(400).send({ error: 'Mensagem não fornecida' });
+  }
+  
+  const channelMode = mode === 'audio' ? 'audio' : 'text';
+  
+  // Triagem fora da transação: pode consultar a rede
+  let tag = 'Dúvida Geral';
+  let queue = null;
+  let queueName = null;
+  let aiSummary = null;
+  
+  try {
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { key: true }
+    });
+    const { classifyIntent } = await import('./src/services/ai-triage.js');
+    const classification = await classifyIntent(tenant?.key || 'default', text, channelMode);
+    
+    tag = classification.tag;
+    aiSummary = classification.summary;
+    queueName = classification.queue || null;
+    
+    queue = await prisma.tenantQueue.findFirst({
+      where: { tenantId, name: classification.queue }
+    });
+    if (queue) queueName = queue.name;
+  } catch (error) {
+    console.warn('AI classification failed:', error.message);
+  }
+  
+  const contactId = String(clientName || '').trim() || 'Cliente simulado';
+  
+  // Ticket + primeira mensagem na mesma transação, com protocolo sem colisão
+  const ticket = await prisma.$transaction(async (tx) => {
+    const protocol = await generateProtocol(tx, tenantId);
+    const created = await tx.ticket.create({
+      data: {
+        protocol,
+        tenantId,
+        contactId,
+        queueId: queue?.id || null,
+        channelInstance: 'simulador',
+        channelMode,
+        aiSummary,
+        tag,
+        tagSource: 'IA',
+        status: 'TRIAGING',
+        waitingSince: new Date()
+      }
+    });
+    
+    await tx.message.create({
+      data: {
+        tenantId,
+        ticketId: created.id,
+        from: 'client',
+        type: channelMode,
+        text,
+        transcription: channelMode === 'audio' ? text : null,
+        duration: channelMode === 'audio' ? '0:08' : null
+      }
+    });
+    
+    return created;
+  });
+  
+  await prisma.ticketAuditLog.create({
+    data: {
+      tenantId,
+      ticketId: ticket.id,
+      actorUserId: request.user.userId,
+      actorRole: request.user.role,
+      action: 'ticket_created',
+      oldValue: null,
+      newValue: tag,
+      description: `Ticket criado pelo simulador. IA sugeriu etiqueta "${tag}"${queueName ? ` e fila "${queueName}"` : ''}`
+    }
+  });
+  
+  return reply.code(201).send({
+    id: ticket.id,
+    protocol: ticket.protocol,
+    tag: ticket.tag,
+    queue: queueName,
+    summary: aiSummary || 'Mensagem recebida e classificada pela triagem.',
+    contactId: ticket.contactId
+  });
 });
 
 // ===================== SERVIDOR =====================
